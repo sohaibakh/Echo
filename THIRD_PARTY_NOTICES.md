@@ -11,7 +11,8 @@ Echo's own code is under the MIT License (see `LICENSE`). This repository also i
 | One Urdu recording from [FLEURS](https://huggingface.co/datasets/google/fleurs) by Google, converted to 16-bit | `tests/urdu.wav` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 The Rust libraries Echo uses are listed in `Cargo.toml` and `Cargo.lock` and are downloaded from crates.io when building,
-each under its own license.
+each under its own license. The license texts for everything inside `Echo.exe` are in `THIRD_PARTY_LICENSES.txt`, next to
+it on the [release page](https://github.com/sohaibakh/Echo/releases/latest).
 
 Echo is an independent project, not affiliated with or endorsed by the authors of these works.
 

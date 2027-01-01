@@ -22,10 +22,18 @@ computer.
 |---|---|
 | ![Settings for hotkey, language and microphone](docs/home.png) | ![Saved texts and when they are deleted](docs/history.png) |
 
+## Download
+
+**[Download Echo.exe](https://github.com/sohaibakh/Echo/releases/latest/download/Echo.exe)** (70 MB), open it, and follow
+the setup. There is nothing to install. It needs 64-bit Windows 11, or Windows 10 with the
+[WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+
+The exe isn't signed, so Windows may warn about an unknown publisher: choose "More info", then "Run anyway". The
+[release page](https://github.com/sohaibakh/Echo/releases/latest) has its checksum.
+
 ## Build and run
 
-You need 64-bit Windows 11 (or Windows 10 with the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/)),
-[Rust](https://rustup.rs), and the Visual Studio C++ build tools with the Windows SDK.
+You need [Rust](https://rustup.rs), and the Visual Studio C++ build tools with the Windows SDK.
 
 ```powershell
 git clone https://github.com/sohaibakh/Echo.git
