@@ -11,7 +11,9 @@ computer.
 
 [![Echo typing a message, then getting two names and a time wrong](docs/demo.gif)](docs/demo.mp4)
 
-**[Watch the full demo with sound](docs/demo.mp4)** (1:46).
+**[Watch the full demo with sound](docs/demo.mp4)** (1:46). Echo isn't 100% accurate: names, numbers and unusual
+words can come out wrong, as the demo shows, so read the text over before you send it. The dictated text in the video is
+Echo's real output; the app windows around it are recreated, and the voices are computer generated.
 
 ## Features
 
