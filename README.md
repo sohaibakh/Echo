@@ -7,6 +7,12 @@
 Echo runs speech recognition entirely on your PC. No account, no cloud, no subscription: nothing you say leaves your
 computer.
 
+## Demo
+
+[![Echo typing a message, then getting two names and a time wrong](docs/demo.gif)](docs/demo.mp4)
+
+**[Watch the full demo with sound](docs/demo.mp4)** (1:46).
+
 ## Features
 
 - **Works in every app.** The text is pasted wherever your cursor is.
