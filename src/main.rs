@@ -4,7 +4,7 @@
 //! - main: the event loop with the tray icon and the window;
 //! - hotkey: watches the keys ([`hotkey`]);
 //! - recorder: owns the microphone;
-//! - transcriber: owns the model, turns recordings into text and pastes it;
+//! - transcriber: owns the model, turns speech into text while it is recorded, and pastes it;
 //! - history: deletes saved dictations when they are due ([`history`]);
 //! - overlay: draws the floating pill ([`overlay`]).
 
@@ -40,13 +40,20 @@ use audio::Recording;
 use events::{Event, Monitor, emit};
 use history::Keep;
 use hotkey::Capture;
+use resample::Resampler;
 use speech::{Pack, Recognizer};
 use status::Status;
 
 /// Longest single dictation, so that a stuck key can't record forever.
 const MAX_RECORDING: Duration = Duration::from_secs(10 * 60);
-/// Keep listening briefly after release: people let go of the keys on their last syllable.
+/// Keep listening at most this long after release.
 const TAIL: Duration = Duration::from_millis(120);
+/// [`audio::level`] of silence.
+const QUIET: f32 = 0.05;
+/// After this much silence, the speaker had finished.
+const SILENT: Duration = Duration::from_millis(150);
+/// The model's memory is freed after this long without dictation. Loading it again takes a fraction of a second.
+const IDLE: Duration = Duration::from_secs(2 * 60);
 /// Anything shorter is an accidental tap.
 const MIN_LENGTH: Duration = Duration::from_millis(300);
 /// A press shorter than this can be the first of a double press.
@@ -66,7 +73,12 @@ enum Job {
 enum Task {
     /// Get the model for the chosen language ready.
     Load,
-    Transcribe(Vec<f32>),
+    /// A recording starts, in the language chosen now. Its audio follows, then its end.
+    Begin,
+    /// 16 kHz mono.
+    Audio(Vec<f32>),
+    /// `keep`: false if it is discarded.
+    End { keep: bool },
 }
 
 /// A message from the page.
@@ -358,15 +370,7 @@ fn recorder(jobs: Receiver<Job>, out: Sender<Task>) {
             Ok(Job::Press(press)) => {
                 let monitoring = monitor.take().is_some();
                 done = press;
-                let result = record(press, &mut done);
-                match result {
-                    Ok(Some(pcm)) => {
-                        status::transcription_queued();
-                        let _ = out.send(Task::Transcribe(pcm));
-                    }
-                    Ok(None) => {}
-                    Err(e) => status::error(e),
-                }
+                report(record(press, &mut done, &out));
                 status::set_recording(false);
                 if monitoring {
                     monitor = start_monitor();
@@ -378,7 +382,7 @@ fn recorder(jobs: Receiver<Job>, out: Sender<Task>) {
                         monitor = None;
                         emit(Event::Monitor(Monitor::Failed("The microphone was disconnected.".into())));
                     } else {
-                        m.discard();
+                        m.take(); // only its loudness matters
                         emit(Event::Monitor(Monitor::Level(audio::level())));
                     }
                 }
@@ -393,27 +397,90 @@ fn start_monitor() -> Option<Recording> {
     Recording::start(config::get().mic.as_ref()).map_err(|e| emit(Event::Monitor(Monitor::Failed(e)))).ok()
 }
 
-/// Records while the hotkey is held or, after a double press, until it is pressed again. None: too short to be speech,
-/// discarded, or the keys were another shortcut. `done`: set to the last press this used up.
-fn record(press: u64, done: &mut u64) -> Result<Option<Vec<f32>>, String> {
+/// A recording that is transcribed while it goes on. Ended by [`Feed::finish`]; otherwise, what was said is discarded.
+struct Feed<'a> {
+    recording: Option<Recording>,
+    resampler: Resampler,
+    out: &'a Sender<Task>,
+    fed: Instant,
+    /// When there was last something to hear.
+    heard: Instant,
+}
+
+impl Feed<'_> {
+    fn start(out: &Sender<Task>) -> Result<Feed<'_>, String> {
+        let _ = out.send(Task::Begin); // first: the model may have to be loaded
+        let recording = Recording::start(config::get().mic.as_ref()).inspect_err(|_| {
+            let _ = out.send(Task::End { keep: false });
+        })?;
+        let resampler = Resampler::new(recording.rate);
+        Ok(Feed { recording: Some(recording), resampler, out, fed: Instant::now(), heard: Instant::now() })
+    }
+
+    /// Waits a moment, passing on what is heard.
+    fn pause(&mut self) {
+        thread::sleep(Duration::from_millis(5));
+        if audio::level() > QUIET {
+            self.heard = Instant::now();
+        }
+        if self.fed.elapsed() > Duration::from_millis(100)
+            && let Some(r) = &self.recording
+        {
+            self.fed = Instant::now();
+            let _ = self.out.send(Task::Audio(self.resampler.push(r.take())));
+        }
+    }
+
+    fn failed(&self) -> bool {
+        self.recording.as_ref().is_some_and(|r| r.failed())
+    }
+
+    /// People let go of the keys on their last syllable, so this listens a little longer, unless they were silent already.
+    fn finish(mut self) {
+        let t = Instant::now();
+        while t.elapsed() < TAIL && (self.heard.elapsed() < SILENT || t.elapsed() < Duration::from_millis(30)) {
+            self.pause();
+        }
+        let Some(recording) = self.recording.take() else { return };
+        let (rest, error) = recording.stop();
+        if let Some(e) = error {
+            status::error(format!("Microphone: {e}")); // still transcribe what was heard before it
+        }
+        let mut pcm = self.resampler.push(rest);
+        pcm.extend(std::mem::replace(&mut self.resampler, Resampler::new(resample::RATE)).finish());
+        status::transcription_queued();
+        let _ = self.out.send(Task::Audio(pcm));
+        let _ = self.out.send(Task::End { keep: true });
+    }
+}
+
+impl Drop for Feed<'_> {
+    fn drop(&mut self) {
+        if self.recording.is_some() {
+            let _ = self.out.send(Task::End { keep: false });
+        }
+    }
+}
+
+/// Records while the hotkey is held or, after a double press, until it is pressed again. Nothing comes of it if it was too
+/// short to be speech, discarded, or the keys were another shortcut. `done`: set to the last press this used up.
+fn record(press: u64, done: &mut u64, out: &Sender<Task>) -> Result<(), String> {
     if !hotkey::held(press) {
-        return Ok(None); // released before we got to it
+        return Ok(()); // released before we got to it
     }
     keys::suppress_menus();
     let t = Instant::now();
-    let recording = Recording::start(config::get().mic.as_ref())?;
+    let mut feed = Feed::start(out)?;
     status::set_recording(true);
-    let pause = || thread::sleep(Duration::from_millis(5));
-    let going = || t.elapsed() < MAX_RECORDING && !recording.failed();
 
-    while hotkey::held(press) && going() {
-        pause();
+    while hotkey::held(press) && t.elapsed() < MAX_RECORDING && !feed.failed() {
+        feed.pause();
     }
     let held_for = t.elapsed();
     // A short press may be the first of two. Keep recording meanwhile, so that nothing said is lost.
     if held_for < TAP {
         while hotkey::latest() == press && t.elapsed() < held_for + DOUBLE_PRESS && !hotkey::cancelled(press) {
-            pause();
+            feed.pause();
         }
     }
     let second = hotkey::latest();
@@ -422,36 +489,54 @@ fn record(press: u64, done: &mut u64) -> Result<Option<Vec<f32>>, String> {
         keys::suppress_menus();
         hotkey::set_hands_free(true);
         status::set_hands_free();
-        while hotkey::latest() == second && !hotkey::discarded() && !hotkey::cancelled(second) && going() {
-            pause();
+        while hotkey::latest() == second
+            && !hotkey::discarded()
+            && !hotkey::cancelled(second)
+            && t.elapsed() < MAX_RECORDING
+            && !feed.failed()
+        {
+            feed.pause();
         }
         hotkey::set_hands_free(false);
         *done = hotkey::latest();
         keys::suppress_menus(); // for the press that ended it
         if hotkey::discarded() || hotkey::cancelled(second) {
-            return Ok(None);
+            return Ok(());
         }
     } else if hotkey::cancelled(press) || held_for + TAIL < MIN_LENGTH {
-        return Ok(None);
+        return Ok(());
     }
-    thread::sleep(TAIL);
-    let (pcm, error) = recording.stop();
-    if let Some(e) = error {
-        status::error(format!("Microphone: {e}")); // still transcribe what was heard before it
-    }
-    Ok((!pcm.is_empty()).then_some(pcm))
+    feed.finish();
+    Ok(())
 }
 
-/// Keeps only the chosen language's model in memory, and loads another when that changes.
+/// Keeps only the chosen language's model in memory, and that only while it is in use.
 fn transcriber(tasks: Receiver<Task>, packs: Vec<Pack>) {
     let mut loaded: Option<(Pack, Recognizer)> = None;
+    let mut next = Some(Task::Load);
     let mut first = true;
-    for task in [Task::Load].into_iter().chain(tasks) {
+    loop {
+        let task = match next.take() {
+            Some(t) => t,
+            None if loaded.is_none() => match tasks.recv() {
+                Ok(t) => t,
+                Err(_) => return,
+            },
+            None => match tasks.recv_timeout(IDLE) {
+                Ok(t) => t,
+                Err(RecvTimeoutError::Timeout) => {
+                    loaded = None; // loaded again while the user starts to speak
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+        };
         let lang = config::get().lang;
         let pack = packs.iter().find(|p| p.langs.contains(&lang)).unwrap_or(&packs[0]);
         if loaded.as_ref().is_none_or(|(p, _)| p != pack) {
             loaded = None; // frees its memory first
-            if !first {
+            let shown = !first && matches!(task, Task::Load);
+            if shown {
                 status::one_starting();
             }
             match Recognizer::load(pack) {
@@ -459,30 +544,61 @@ fn transcriber(tasks: Receiver<Task>, packs: Vec<Pack>) {
                 Err(e) if first => return emit(Event::Fatal(e)),
                 Err(e) => status::error(e),
             }
-            first = false;
-            status::one_started();
-        }
-        if let Task::Transcribe(pcm) = task {
-            if let Some((_, speech)) = &loaded
-                && let Err(e) = transcribe_and_paste(speech, &pcm)
-            {
-                status::error(e);
+            if shown || first {
+                status::one_started();
             }
-            status::transcription_done();
+            first = false;
+        }
+        if let Task::Begin = task
+            && dictate(loaded.as_ref().map(|(_, r)| r), &lang, &tasks)
+        {
+            next = Some(Task::Load);
         }
     }
 }
 
-fn transcribe_and_paste(speech: &Recognizer, pcm: &[f32]) -> Result<(), String> {
-    let t = Instant::now();
-    let c = config::get();
-    let text = speech.transcribe(pcm, &c.lang)?;
-    eprintln!("{:.1} s of audio transcribed in {:?}", pcm.len() as f32 / resample::RATE as f32, t.elapsed());
+/// Transcribes one recording as it comes in, then pastes the text. True if another language was chosen meanwhile.
+fn dictate(speech: Option<&Recognizer>, lang: &str, tasks: &Receiver<Task>) -> bool {
+    let mut dictation = speech.map(|s| s.dictation(lang));
+    let (mut heard, mut changed) = (0, false);
+    for task in tasks {
+        match task {
+            Task::Audio(pcm) => {
+                heard += pcm.len();
+                if let Some(Ok(d)) = &mut dictation {
+                    d.push(&pcm);
+                }
+            }
+            Task::Load => changed = true,
+            Task::Begin => unreachable!("one recording at a time"),
+            Task::End { keep } => {
+                if keep {
+                    let t = Instant::now();
+                    match dictation {
+                        Some(Ok(d)) => {
+                            let text = d.finish();
+                            eprintln!("the last of {:.1} s transcribed in {:?}", heard as f32 / resample::RATE as f32, t.elapsed());
+                            report(paste(text, heard));
+                        }
+                        Some(Err(e)) => status::error(e),
+                        None => {} // loading it failed, which was shown
+                    }
+                    status::transcription_done();
+                }
+                break;
+            }
+        }
+    }
+    changed
+}
+
+/// `heard`: samples the text comes from.
+fn paste(text: String, heard: usize) -> Result<(), String> {
     if text.is_empty() {
-        if pcm.len() < resample::RATE as usize {
+        if heard < resample::RATE as usize {
             return Ok(()); // a short press by accident
         }
-        let mic = c.mic.map_or("the Windows default microphone".into(), |m| m.name);
+        let mic = config::get().mic.map_or("the Windows default microphone".into(), |m| m.name);
         return Err(format!("No speech heard from {mic}. Try another microphone in Settings."));
     }
     report(history::add(&text)); // first, as nobody can tell whether the paste lands anywhere

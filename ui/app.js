@@ -256,10 +256,11 @@ const startBars = () => {
   frame = requestAnimationFrame(animateBars);
 };
 
-/** The microphone is open for the level meter only while the meter is on screen. */
+/** The microphone is open for the level meter only while the meter is on screen and the window in use. */
 let listing = 0; // timer
+let inFront = true;
 function checkMic() {
-  const visible = !document.hidden && (state.onboarded ? page === "home" : step === 2);
+  const visible = inFront && !document.hidden && (state.onboarded ? page === "home" : step === 2);
   if (visible === !!listing) return;
   if (visible) {
     send("list_mics");
@@ -268,6 +269,7 @@ function checkMic() {
   } else {
     clearInterval(listing);
     listing = heard = 0;
+    if (!inFront) $$(".meter-text").forEach(t => setText(t, "Paused while you use another app."));
   }
   send("monitor", { on: visible });
 }
@@ -379,7 +381,12 @@ $(".clear").onclick = () => {
 $(".more").onclick = () => { most += PAGE; renderEntries(); };
 setInterval(renderEntries, 20000); // the time left
 $(".finish").onclick = () => send("finish_setup");
-window.addEventListener("blur", () => setCapturing(false));
+window.addEventListener("blur", () => {
+  setCapturing(false);
+  inFront = false;
+  render();
+});
+for (const e of ["focus", "pointerdown"]) window.addEventListener(e, () => { if (!inFront) { inFront = true; render(); } });
 window.addEventListener("resize", render);
 document.addEventListener("visibilitychange", render);
 document.fonts.ready.then(render); // the sizes change with the fonts

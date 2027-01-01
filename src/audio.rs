@@ -8,7 +8,6 @@ use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use serde::Serialize;
 
 use crate::config::Mic;
-use crate::resample;
 
 /// Loudness of the last few milliseconds, as f32 bits.
 static LEVEL: AtomicU32 = AtomicU32::new(0);
@@ -48,7 +47,8 @@ struct Heard {
 /// A recording in progress. The microphone is open only while this exists.
 pub struct Recording {
     stream: cpal::Stream,
-    rate: u32,
+    /// Samples per second.
+    pub rate: u32,
     heard: Arc<Mutex<Heard>>,
 }
 
@@ -85,16 +85,16 @@ impl Recording {
         self.heard.lock().unwrap().error.is_some()
     }
 
-    /// Forgets what was heard so far.
-    pub fn discard(&self) {
-        self.heard.lock().unwrap().mono.clear();
+    /// What was heard since the last call, mono.
+    pub fn take(&self) -> Vec<f32> {
+        std::mem::take(&mut self.heard.lock().unwrap().mono)
     }
 
-    /// Closes the microphone. Returns 16 kHz mono audio, and the error that cut it short, if any.
+    /// Closes the microphone. Returns what was heard since the last [`Self::take`], and the error that cut it short, if any.
     pub fn stop(self) -> (Vec<f32>, Option<String>) {
         drop(self.stream);
         let Heard { mono, error } = std::mem::take(&mut *self.heard.lock().unwrap());
-        (resample::to_16k(&mono, self.rate), error)
+        (mono, error)
     }
 }
 

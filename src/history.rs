@@ -67,7 +67,12 @@ pub fn start() {
 }
 
 pub fn list() -> Result<Vec<Entry>, String> {
-    change(|_| false)
+    let mut list = vec![];
+    change(|all| {
+        list = all.clone();
+        false
+    })?;
+    Ok(list)
 }
 
 pub fn add(text: &str) -> Result<(), String> {
@@ -79,7 +84,6 @@ pub fn add(text: &str) -> Result<(), String> {
         all.push(Entry { id, at: now(), text: text.into() });
         true
     })
-    .map(drop)
 }
 
 pub fn delete(id: u64) -> Result<(), String> {
@@ -88,16 +92,15 @@ pub fn delete(id: u64) -> Result<(), String> {
         all.retain(|e| e.id != id);
         all.len() != before
     })
-    .map(drop)
 }
 
 pub fn clear() -> Result<(), String> {
-    change(|all| !std::mem::take(all).is_empty()).map(drop)
+    change(|all| !std::mem::take(all).is_empty())
 }
 
 pub fn delete_expired() -> Result<(), String> {
     let limit = config::get().keep.limit();
-    change(|all| expire(all, limit, now())).map(drop)
+    change(|all| expire(all, limit, now()))
 }
 
 /// True if any were due.
@@ -113,8 +116,8 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Applies `f`, which tells whether it changed anything, and saves. Returns what there is then.
-fn change(f: impl FnOnce(&mut Vec<Entry>) -> bool) -> Result<Vec<Entry>, String> {
+/// Applies `f`, which tells whether it changed anything, and saves.
+fn change(f: impl FnOnce(&mut Vec<Entry>) -> bool) -> Result<(), String> {
     let mut lock = ENTRIES.lock().unwrap();
     let mut all = match lock.take() {
         Some(all) => all,
@@ -125,7 +128,8 @@ fn change(f: impl FnOnce(&mut Vec<Entry>) -> bool) -> Result<Vec<Entry>, String>
         config::write(&path(), &all).map_err(|e| format!("Cannot save the history: {e}"))?;
         emit(Event::History);
     }
-    Ok(lock.insert(all).clone())
+    *lock = Some(all);
+    Ok(())
 }
 
 fn path() -> PathBuf {

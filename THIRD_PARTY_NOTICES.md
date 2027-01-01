@@ -4,7 +4,7 @@ Echo's own code is under the MIT License (see `LICENSE`). This repository also i
 
 | What | Where | License |
 |---|---|---|
-| [tinyasr](https://github.com/dkaraush/tinyasr), unmodified source | `vendor/tinyasr` | Apache-2.0, in `vendor/tinyasr/LICENSE` |
+| [tinyasr](https://github.com/dkaraush/tinyasr) source, with one change described in `vendor/README.md` | `vendor/tinyasr` | Apache-2.0, in `vendor/tinyasr/LICENSE` |
 | [TinyASR speech models](https://huggingface.co/TelegramMessenger/TinyASR), unmodified | `models/*.tzf.gz` | Apache-2.0, same text |
 | [Silero VAD](https://github.com/snakers4/silero-vad), voice detection model | `models/silero_vad.onnx.gz` | MIT, below |
 | [EB Garamond](https://github.com/octaviopardo/EBGaramond12) and [Figtree](https://github.com/erikdkennedy/figtree) fonts | `ui/*.woff2` | SIL Open Font License 1.1, in `ui/*-OFL.txt` |

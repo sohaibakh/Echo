@@ -1,11 +1,10 @@
 //! Speech recognition with tinyasr.
 
-use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 
 use flate2::read::GzDecoder;
-use tinyasr::{DEFAULT_BEAM, Files, Models, Transcription, Word};
+use tinyasr::{DEFAULT_BEAM, Files, Models, Transcription};
 
 // In the exe, so that it works as a single file.
 const VAD: &[u8] = include_bytes!("../models/silero_vad.onnx.gz");
@@ -21,36 +20,52 @@ pub struct Recognizer {
 impl Recognizer {
     pub fn load(pack: &Pack) -> Result<Recognizer, String> {
         let asr = match &pack.path {
-            Some(path) => File::open(path).map_err(|e| e.to_string()).and_then(unzip),
+            Some(path) => std::fs::read(path).map_err(|e| e.to_string()).and_then(|gz| unzip(&gz)),
             None => unzip(BUILT_IN.iter().find(|(name, _)| *name == pack.name).expect("a built-in pack").1),
         };
         let mut models = asr
             .and_then(|asr| Models::load(Files { asr: &asr, vad: &unzip(VAD)? }).map_err(String::from))
             .map_err(|e| format!("Cannot load the model {}: {e}", pack.name))?;
-        // Physical cores, roughly; more than 8 doesn't help on models this small.
+        // Physical cores, roughly; more than 6 don't help on models this small.
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get() / 2);
-        models.set_threads(cores.clamp(1, 8));
+        models.set_threads(cores.clamp(1, 6));
         Ok(Recognizer { models })
     }
 
-    /// `pcm`: 16 kHz mono. Empty if there is no speech in it.
-    pub fn transcribe(&self, pcm: &[f32], lang: &str) -> Result<String, String> {
-        let mut t = Transcription::new(&self.models, lang, DEFAULT_BEAM)?;
-        t.push(pcm);
-        t.finish();
-        Ok(join(t.flatten()))
+    /// Starts recognizing speech that is still being recorded.
+    pub fn dictation(&self, lang: &str) -> Result<Dictation<'_>, String> {
+        Ok(Dictation { pieces: Transcription::new(&self.models, lang, DEFAULT_BEAM)?, text: String::new() })
     }
 }
 
-fn join(words: impl Iterator<Item = Word>) -> String {
-    let mut text = String::new();
-    for w in words {
-        if !text.is_empty() && !w.join {
-            text.push(' ');
-        }
-        text.push_str(&w.text);
+/// Sentences are recognized as soon as they are over, so that only the last one is left when the speaker stops.
+pub struct Dictation<'m> {
+    pieces: Transcription<'m>,
+    text: String,
+}
+
+impl Dictation<'_> {
+    /// `pcm`: what was said next, 16 kHz mono.
+    pub fn push(&mut self, pcm: &[f32]) {
+        self.pieces.push(pcm);
+        self.recognize();
     }
-    text
+
+    /// The whole text. Empty if there was no speech.
+    pub fn finish(mut self) -> String {
+        self.pieces.finish();
+        self.recognize();
+        self.text
+    }
+
+    fn recognize(&mut self) {
+        for w in self.pieces.by_ref().flatten() {
+            if !self.text.is_empty() && !w.join {
+                self.text.push(' ');
+            }
+            self.text.push_str(&w.text);
+        }
+    }
 }
 
 /// A speech model for some languages.
@@ -88,8 +103,10 @@ pub fn packs() -> Vec<Pack> {
     packs
 }
 
-fn unzip(gz: impl Read) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
+fn unzip(gz: &[u8]) -> Result<Vec<u8>, String> {
+    // The file ends with its unzipped size. Growing the buffer step by step would take twice the memory.
+    let size = gz.last_chunk().map_or(0, |b| u32::from_le_bytes(*b) as usize);
+    let mut out = Vec::with_capacity(size.min(20 * gz.len()));
     GzDecoder::new(gz).read_to_end(&mut out).map_err(|e| e.to_string())?;
     Ok(out)
 }
@@ -98,19 +115,38 @@ fn unzip(gz: impl Read) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    fn transcribe(r: &Recognizer, pcm: &[f32], lang: &str) -> String {
+        let mut d = r.dictation(lang).unwrap();
+        d.push(pcm);
+        d.finish()
+    }
+
     #[test]
     fn transcribes_a_recording() {
         let mut wav = hound::WavReader::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/urdu.wav")).unwrap();
-        let rate = wav.spec().sample_rate;
         let pcm: Vec<f32> = wav.samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect();
         let r = Recognizer::load(&packs()[1]).unwrap();
-        let pcm = crate::resample::to_16k(&pcm, rate);
         let t = std::time::Instant::now();
-        let text = r.transcribe(&pcm, "ur").unwrap();
+        let text = transcribe(&r, &pcm, "ur");
         println!("{:?}: {text}", t.elapsed());
         let plain: String = text.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect();
         assert_eq!(plain, "فلپائنی فوٹوگرافروں کے ساتھ چھ اغوا شدگان کو جلد رہا کر دیا گیا تھا جن میں بچے اور بوڑھے شامل تھے");
-        assert_eq!(r.transcribe(&vec![0.0; 32000], "ur").unwrap(), "");
+        assert_eq!(transcribe(&r, &vec![0.0; 32000], "ur"), "");
+    }
+
+    /// In small pieces as they come from the microphone, also after a silence.
+    #[test]
+    fn live_text_is_the_same() {
+        let mut wav = hound::WavReader::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/urdu.wav")).unwrap();
+        let pcm: Vec<f32> = wav.samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect();
+        let r = Recognizer::load(&packs()[1]).unwrap();
+        let whole = transcribe(&r, &pcm, "ur");
+        for silence in [0, 3 * 16000] {
+            let mut d = r.dictation("ur").unwrap();
+            let said = [vec![0.0; silence], pcm.clone()].concat();
+            said.chunks(1600).for_each(|c| d.push(c));
+            assert_eq!(d.finish(), whole, "after {silence} samples");
+        }
     }
 
     /// The file names must tell the truth: the app goes by them.
@@ -121,7 +157,7 @@ mod tests {
         for p in packs {
             let r = Recognizer::load(&p).unwrap();
             for lang in &p.langs {
-                assert_eq!(r.transcribe(&[0.0; 16000], lang).unwrap(), "", "{lang} in {p:?}");
+                assert_eq!(transcribe(&r, &[0.0; 16000], lang), "", "{lang} in {p:?}");
             }
         }
     }
