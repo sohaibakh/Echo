@@ -2,12 +2,12 @@
 
 pub type Rgb = [u8; 3];
 
-pub const PAPER: Rgb = [0xf6, 0xf8, 0xfb];
-pub const INK: Rgb = [0x12, 0x1a, 0x2e];
-pub const MINT: Rgb = [0x9f, 0xe8, 0xd2];
-pub const TEAL: Rgb = [0x0b, 0x8f, 0x73];
-pub const CORAL: Rgb = [0xff, 0x6a, 0x55];
-pub const SLATE: Rgb = [0x87, 0x90, 0xa3];
+pub const CREAM: Rgb = [0xff, 0xff, 0xeb];
+pub const INK: Rgb = [0x1a, 0x1a, 0x1a];
+pub const LAVENDER: Rgb = [0xf0, 0xd7, 0xff];
+pub const FOREST: Rgb = [0x03, 0x4f, 0x46];
+pub const EMBER: Rgb = [0xff, 0xa9, 0x46];
+pub const FOG: Rgb = [0x8a, 0x8a, 0x80];
 
 /// From `a` (t = 0) to `b` (t = 1).
 pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
@@ -51,12 +51,12 @@ impl Canvas {
 
 pub const BADGE: u32 = 32;
 
-/// The tray icon: a dot in a paper disc, readable on light and dark taskbars. RGBA, not premultiplied.
+/// The tray icon: a dot in a cream disc, readable on light and dark taskbars. RGBA, not premultiplied.
 pub fn badge(dot: Rgb) -> Vec<u8> {
     let n = BADGE as f32;
     let mut c = Canvas::new(BADGE as usize, BADGE as usize);
     c.pill(n / 2.0, n / 2.0, n - 1.0, n - 1.0, INK);
-    c.pill(n / 2.0, n / 2.0, n - 5.0, n - 5.0, PAPER);
+    c.pill(n / 2.0, n / 2.0, n - 5.0, n - 5.0, CREAM);
     c.pill(n / 2.0, n / 2.0, n * 0.5, n * 0.5, dot);
     c.px.iter().flat_map(|&[r, g, b, a]| [r / a.max(1e-3), g / a.max(1e-3), b / a.max(1e-3), a].map(|v| (v * 255.0).round() as u8)).collect()
 }

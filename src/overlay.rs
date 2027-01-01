@@ -177,16 +177,16 @@ impl Pill {
         let (cx, cy) = (w as f32 / 2.0, h as f32 - 1.0 - HEIGHT * s / 2.0);
         let width = WIDTH + (WIDTH_HANDS_FREE - WIDTH) * free;
         // Hands-free is the dark one, so you can tell it goes on without the keys.
-        c.pill(cx, cy, width * s, HEIGHT * s, paint::mix(paint::INK, paint::PAPER, free));
-        c.pill(cx, cy, (width - 4.0) * s, (HEIGHT - 4.0) * s, paint::mix(paint::PAPER, paint::INK, free));
+        c.pill(cx, cy, width * s, HEIGHT * s, paint::mix(paint::INK, paint::CREAM, free));
+        c.pill(cx, cy, (width - 4.0) * s, (HEIGHT - 4.0) * s, paint::mix(paint::CREAM, paint::INK, free));
 
         // a dot, which becomes the "stop" square
         let light = cx + (26.0 - width / 2.0) * s;
         let breath = if self.moves && recording { 1.0 + 0.1 * (t * 3.5).sin() } else { 1.0 };
         let size = (11.0 + 2.0 * free) * breath * s;
-        c.rounded(light, cy, size, size, size * (0.5 - 0.25 * free), paint::mix(paint::CORAL, paint::TEAL, writing));
+        c.rounded(light, cy, size, size, size * (0.5 - 0.25 * free), paint::mix(paint::EMBER, paint::FOREST, writing));
 
-        let bars = paint::mix(paint::INK, paint::MINT, free);
+        let bars = paint::mix(paint::INK, paint::LAVENDER, free);
         let gap = 7.5 + 2.0 * free;
         let first = light + 20.0 * s;
         for i in 0..BARS {

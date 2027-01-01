@@ -48,10 +48,10 @@ impl Tray {
 
 fn image(s: &Status) -> Icon {
     let color = match s {
-        Status::Ready => paint::TEAL,
-        Status::Recording | Status::HandsFree => paint::CORAL,
-        Status::Transcribing => paint::MINT,
-        Status::Starting | Status::Error(_) => paint::SLATE,
+        Status::Ready => paint::FOREST,
+        Status::Recording | Status::HandsFree => paint::EMBER,
+        Status::Transcribing => paint::LAVENDER,
+        Status::Starting | Status::Error(_) => paint::FOG,
     };
     Icon::from_rgba(paint::badge(color), paint::BADGE, paint::BADGE).expect("the buffer has this size")
 }
