@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+<title>Echo</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<!-- pieces used both in the setup and in the settings -->
+<template id="t-hotkey">
+  <div class="hotkey">
+    <div class="keys" aria-live="polite"></div>
+    <p class="note"></p>
+    <button class="button change" type="button">Change hotkey</button>
+  </div>
+</template>
+
+<template id="t-mic">
+  <div class="mic">
+    <fieldset class="mics choices"><legend class="hidden">Microphone</legend></fieldset>
+    <div class="meter">
+      <div class="wave" aria-hidden="true"></div>
+      <p class="meter-text" role="status"></p>
+    </div>
+  </div>
+</template>
+
+<template id="t-ways">
+  <ul class="ways">
+    <li data-way="hold">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M7 12.5l3.5 3.5L17 9"/></svg>
+      <div><b>Hold and talk</b><span>Let go and your words are typed.</span></div>
+    </li>
+    <li data-way="hands-free">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M7 12.5l3.5 3.5L17 9"/></svg>
+      <div><b>Press twice to go hands-free</b><span>Press once more when you're done, or Esc to discard.</span></div>
+    </li>
+  </ul>
+</template>
+
+<template id="t-keep">
+  <div class="keep">
+    <div class="keeps choices" role="group" aria-label="Delete saved texts after"></div>
+    <div class="confirm" role="alert" hidden>
+      <p></p>
+      <button class="button yes" type="button">Delete</button><button class="text no" type="button">Cancel</button>
+    </div>
+  </div>
+</template>
+
+<template id="t-entry">
+  <li class="entry">
+    <p class="said" dir="auto"></p>
+    <p class="when"><time></time><span class="left"></span></p>
+    <div class="entry-actions"><button class="text copy-text" type="button">Copy</button><button class="text delete" type="button">Delete</button></div>
+  </li>
+</template>
+
+<header class="nav">
+  <span class="brand">
+    <svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7"/><circle cx="7.5" cy="14" r="2.5"/><path d="M11.9 10.3a5.8 5.8 0 0 1 0 7.4"/><path d="M15.4 7.4a10.3 10.3 0 0 1 0 13.2"/><path d="M18.8 4.5a14.8 14.8 0 0 1 0 19"/></svg>
+    Echo
+  </span>
+  <nav class="steps bar choices" aria-label="Setup steps">
+    <button type="button">Welcome</button><button type="button">Hotkey</button><button type="button">Microphone</button><button type="button">History</button><button type="button">Try it</button>
+  </nav>
+  <nav class="tabs bar choices" aria-label="Pages">
+    <button type="button" value="home">Home</button><button type="button" value="history">History</button>
+  </nav>
+  <span class="status"><i></i><span role="status"></span></span>
+</header>
+
+<main id="setup" hidden>
+  <div class="room stage" aria-hidden="true"></div>
+
+  <section class="step">
+    <div class="copy">
+      <h1>Say it once. Echo types it.</h1>
+      <p>Hold a key, talk, and let go. Your words appear wherever your cursor is, in any app.</p>
+      <p>Everything happens on this PC. Nothing you say is sent anywhere.</p>
+      <div class="actions"><button class="button primary next" type="button">Set up Echo</button></div>
+    </div>
+    <div class="inside demo" aria-hidden="true">
+      <p class="bubble"></p>
+      <div class="demo-row"><div class="keys"></div><div class="wave"></div></div>
+    </div>
+  </section>
+
+  <section class="step">
+    <div class="copy">
+      <h1>Choose your hotkey</h1>
+      <p>This is what you press to talk. Use any key or combination you like, even a side button on your mouse.</p>
+      <div class="actions"><button class="button primary next" type="button">Continue</button><button class="text back" type="button">Back</button></div>
+    </div>
+    <div class="inside" data-use="t-hotkey"></div>
+  </section>
+
+  <section class="step">
+    <div class="copy">
+      <h1>Choose your microphone</h1>
+      <p>Say something. If the bars move with your voice, you picked the right one.</p>
+      <div class="actions"><button class="button primary next" type="button">Continue</button><button class="text back" type="button">Back</button></div>
+    </div>
+    <div class="inside" data-use="t-mic"></div>
+  </section>
+
+  <section class="step">
+    <div class="copy">
+      <h1>Never lose a word</h1>
+      <p>Talked with no text box open? Echo saves what you said in its History, so you can copy it later.</p>
+      <p>Choose when saved texts are deleted. They stay on this PC only.</p>
+      <div class="actions"><button class="button primary next" type="button">Continue</button><button class="text back" type="button">Back</button></div>
+    </div>
+    <div class="inside">
+      <h2>Delete saved texts after</h2>
+      <div data-use="t-keep"></div>
+    </div>
+  </section>
+
+  <section class="step">
+    <div class="copy">
+      <h1>Two ways to talk</h1>
+      <div data-use="t-ways"></div>
+      <div class="actions"><button class="button primary finish" type="button">Finish setup</button><button class="text back" type="button">Back</button></div>
+    </div>
+    <div class="inside">
+      <div class="keys live-keys"></div>
+      <textarea dir="auto" aria-label="Practice text" placeholder="Try it. Your words will appear here."></textarea>
+    </div>
+  </section>
+</main>
+
+<main id="settings" hidden>
+  <section class="room hero">
+    <div>
+      <h1>Ready when you are</h1>
+      <div class="keys live-keys"></div>
+      <div data-use="t-ways"></div>
+    </div>
+    <textarea dir="auto" aria-label="Practice text" placeholder="Try it here. Your words will appear in this box."></textarea>
+  </section>
+  <div class="grid">
+    <div class="column">
+      <section class="card">
+        <h2>Hotkey</h2>
+        <div data-use="t-hotkey"></div>
+      </section>
+      <section class="card">
+        <h2>Language you speak</h2>
+        <div class="langs choices" role="group" aria-label="Language you speak"></div>
+      </section>
+    </div>
+    <section class="card">
+      <h2>Microphone</h2>
+      <div data-use="t-mic"></div>
+    </section>
+  </div>
+  <p class="foot">You can close this window. Echo stays in the tray, next to the clock.</p>
+</main>
+
+<main id="history" hidden>
+  <section class="head">
+    <h1>History</h1>
+    <p>If no text box was open when you talked, find your words here. They stay on this PC.</p>
+  </section>
+  <section class="card retention">
+    <h2>Delete saved texts after</h2>
+    <div data-use="t-keep"></div>
+  </section>
+  <p class="empty"></p>
+  <ol class="entries"></ol>
+  <div class="actions list-actions">
+    <button class="button more" type="button">Show more</button>
+    <button class="text clear" type="button">Delete all</button>
+  </div>
+</main>
+
+</body>
+</html>
