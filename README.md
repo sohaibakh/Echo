@@ -23,7 +23,8 @@ voices are computer generated.
 - **Two ways to talk.** Hold the hotkey while you speak, or press it twice to go hands-free and once more to finish. Esc
   discards the recording.
 - **Any hotkey, any microphone.** Key combinations, modifiers alone (Ctrl+Win), or a side button on your mouse.
-- **Six languages.** English, Urdu, Hindi, Marathi, Russian and Ukrainian.
+- **Six languages, and Roman Urdu.** English, Urdu, Hindi, Marathi, Russian and Ukrainian. Roman Urdu writes what you say
+  in Latin letters ("aap kaise hain"): it is recognized with the Hindi model, so spellings won't always be yours.
 - **Nothing gets lost.** If no text box was open, your words are in the History, which deletes them after the time you
   choose.
 - **One small app.** A single exe with the speech models inside, written in Rust. It waits in the tray.

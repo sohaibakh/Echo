@@ -141,7 +141,7 @@ fn only_instance() -> bool {
 
 fn run() -> Result<(), String> {
     let packs = speech::packs();
-    let langs: Vec<String> = packs.iter().flat_map(|p| p.langs.clone()).collect();
+    let langs = lang::choices(packs.iter().flat_map(|p| p.langs.clone()));
     if !langs.contains(&config::get().lang) {
         config::update(|c| c.lang = langs[0].clone())?;
     }
@@ -534,7 +534,7 @@ fn transcriber(tasks: Receiver<Task>, packs: Vec<Pack>) {
             },
         };
         let lang = config::get().lang;
-        let pack = packs.iter().find(|p| p.langs.contains(&lang)).unwrap_or(&packs[0]);
+        let pack = packs.iter().find(|p| p.langs.iter().any(|l| l == lang::spoken(&lang))).unwrap_or(&packs[0]);
         if loaded.as_ref().is_none_or(|(p, _)| p != pack) {
             loaded = None; // frees its memory first
             let shown = !first && matches!(task, Task::Load);
@@ -561,7 +561,7 @@ fn transcriber(tasks: Receiver<Task>, packs: Vec<Pack>) {
 
 /// Transcribes one recording as it comes in, then pastes the text. True if another language was chosen meanwhile.
 fn dictate(speech: Option<&Recognizer>, lang: &str, tasks: &Receiver<Task>) -> bool {
-    let mut dictation = speech.map(|s| s.dictation(lang));
+    let mut dictation = speech.map(|s| s.dictation(lang::spoken(lang)));
     let (mut heard, mut changed) = (0, false);
     for task in tasks {
         match task {
@@ -578,7 +578,10 @@ fn dictate(speech: Option<&Recognizer>, lang: &str, tasks: &Receiver<Task>) -> b
                     let t = Instant::now();
                     match dictation {
                         Some(Ok(d)) => {
-                            let text = d.finish();
+                            let mut text = d.finish();
+                            if lang == lang::ROMAN_URDU {
+                                text = roman::romanize(&text);
+                            }
                             eprintln!("the last of {:.1} s transcribed in {:?}", heard as f32 / resample::RATE as f32, t.elapsed());
                             report(paste(text, heard));
                         }

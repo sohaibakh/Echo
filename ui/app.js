@@ -104,7 +104,7 @@ function renderLangs() {
     place.dataset.shows = state.langs.join();
     const names = new Intl.DisplayNames(["en"], { type: "language" });
     place.replaceChildren(...state.langs.map(code => el("button", {
-      type: "button", value: code, textContent: names.of(code.replace("_", "-")), onclick: () => send("set_lang", { lang: code }),
+      type: "button", value: code, textContent: code === "ur-Latn" ? "Roman Urdu" : names.of(code.replace("_", "-")), onclick: () => send("set_lang", { lang: code }),
     })));
   }
   for (const b of $$("button", place)) b.setAttribute("aria-pressed", b.value === state.lang);
