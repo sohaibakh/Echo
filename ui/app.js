@@ -101,6 +101,7 @@ function render() {
   $$(".mics").forEach(renderMics);
   renderLangs();
   renderCycle();
+  $(".autostart").checked = state.autostart;
   $$(".keep").forEach(renderKeep);
   renderEntries();
   $$(".bar").forEach(bar => highlight(bar, $("[aria-current]", bar)));
@@ -393,6 +394,7 @@ $$(".change").forEach(b => b.onclick = () => {
   const switcher = b.closest(".hotkey").classList.contains("switcher");
   setCapturing(!(capturing && capturingSwitch === switcher), switcher);
 });
+$(".autostart").onchange = ({ target }) => send("set_autostart", { on: target.checked });
 $(".remove").onclick = () => send("remove_switch_key");
 $$(".tabs button").forEach(b => b.onclick = () => {
   setCapturing(false);
