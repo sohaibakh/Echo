@@ -3,8 +3,9 @@
 //! A plain layered window, so that it can appear at once, without taking the focus or clicks from the app being
 //! dictated into.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -26,7 +27,17 @@ const RISE: f32 = 16.0;
 const MARGIN: f32 = 20.0;
 const BARS: usize = 9;
 
+/// How long a message stays.
+const SHOWN_FOR: Duration = Duration::from_millis(1200);
+
 static THREAD: AtomicU32 = AtomicU32::new(0);
+static MESSAGE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// Shows a few words in the pill for a moment.
+pub fn announce(text: String) {
+    *MESSAGE.lock().unwrap() = Some((text, Instant::now()));
+    wake();
+}
 
 /// The status changed.
 pub fn wake() {
@@ -64,7 +75,10 @@ pub fn start() {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             let s = status::current();
-            let wanted = matches!(s, Status::Recording | Status::HandsFree | Status::Transcribing);
+            let busy = matches!(s, Status::Recording | Status::HandsFree | Status::Transcribing);
+            // dictating comes first
+            let message = MESSAGE.lock().unwrap().as_ref().filter(|(_, at)| !busy && at.elapsed() < SHOWN_FOR).map(|(m, _)| m.clone());
+            let wanted = busy || message.is_some();
             if wanted && pill.is_none() {
                 SetTimer(hwnd, TIMER, 15, None);
                 pill = Some(Pill::new());
@@ -72,6 +86,12 @@ pub fn start() {
             if let Some(p) = &mut pill
                 && matches!(msg.message, WM_APP | WM_TIMER)
             {
+                // while it leaves, it keeps the words it had
+                match message {
+                    Some(m) => p.say(&m),
+                    None if busy => p.words = None,
+                    None => {}
+                }
                 p.draw(hwnd, &s);
                 if p.gone() && !wanted {
                     pill = None;
@@ -119,6 +139,8 @@ struct Pill {
     writing: Spring,
     /// Windows' "Animation effects" setting: when off, it only fades.
     moves: bool,
+    /// A message shown instead of the meter.
+    words: Option<(String, Words)>,
 }
 
 impl Pill {
@@ -145,12 +167,23 @@ impl Pill {
                 hands_free: Spring::default(),
                 writing: Spring::default(),
                 moves: moves != 0,
+                words: None,
             }
         }
     }
 
     fn gone(&self) -> bool {
         self.shown.at < 0.01
+    }
+
+    fn message_due(&self) -> bool {
+        self.words.is_some() && MESSAGE.lock().unwrap().as_ref().is_some_and(|(_, at)| at.elapsed() < SHOWN_FOR)
+    }
+
+    fn say(&mut self, text: &str) {
+        if self.words.as_ref().is_none_or(|(t, _)| t != text) {
+            self.words = Some((text.into(), unsafe { Words::new(text, self.scale) }));
+        }
     }
 
     fn draw(&mut self, hwnd: HWND, status: &Status) {
@@ -160,7 +193,7 @@ impl Pill {
         let on = |yes: bool| yes as u8 as f32;
         let recording = matches!(status, Status::Recording | Status::HandsFree);
         let writing_now = *status == Status::Transcribing;
-        let shown = self.shown.step(on(recording || writing_now), dt).clamp(0.0, 1.0);
+        let shown = self.shown.step(on(recording || writing_now || self.message_due()), dt).clamp(0.0, 1.0);
         let free = self.hands_free.step(on(*status == Status::HandsFree), dt).clamp(0.0, 1.0);
         // while it leaves, it keeps the look it had
         let writing = if recording || writing_now { self.writing.step(on(writing_now), dt) } else { self.writing.at }.clamp(0.0, 1.0);
@@ -172,6 +205,18 @@ impl Pill {
         let grow = if self.moves { 0.8 + 0.2 * shown } else { 1.0 };
         let rise = if self.moves { RISE * (1.0 - shown) } else { 0.0 };
         let s = self.scale * grow;
+        if let Some((_, words)) = &self.words {
+            let width = words.width as f32 + 40.0 * self.scale;
+            let (w, h) = (width.ceil() as usize + 2, (HEIGHT * self.scale).ceil() as usize + 2);
+            let mut c = Canvas::new(w, h);
+            let (cx, cy) = (w as f32 / 2.0, h as f32 - 1.0 - HEIGHT * self.scale / 2.0);
+            c.pill(cx, cy, width, HEIGHT * self.scale, paint::INK);
+            c.pill(cx, cy, width - 4.0 * self.scale, (HEIGHT - 4.0) * self.scale, paint::CREAM);
+            words.draw(&mut c, cx, cy, paint::INK);
+            let at = POINT { x: self.at.x - w as i32 / 2, y: self.at.y - h as i32 + (rise * self.scale) as i32 };
+            unsafe { show(hwnd, &c, at, (shown * 255.0) as u8) };
+            return;
+        }
         let (w, h) = ((WIDTH_HANDS_FREE * self.scale).ceil() as usize + 2, (HEIGHT * self.scale).ceil() as usize + 2);
         let mut c = Canvas::new(w, h);
         let (cx, cy) = (w as f32 / 2.0, h as f32 - 1.0 - HEIGHT * s / 2.0);
@@ -199,6 +244,85 @@ impl Pill {
         }
         let at = POINT { x: self.at.x - w as i32 / 2, y: self.at.y - h as i32 + (rise * self.scale) as i32 };
         unsafe { show(hwnd, &c, at, (shown * 255.0) as u8) };
+    }
+}
+
+/// A line of text as coverage, 0 to 255 per pixel.
+struct Words {
+    width: usize,
+    height: usize,
+    cover: Vec<u8>,
+}
+
+impl Words {
+    /// Windows draws it, white on black.
+    unsafe fn new(text: &str, scale: f32) -> Words {
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            let font = CreateFontW(
+                -(17.0 * scale).round() as i32,
+                0,
+                0,
+                0,
+                FW_SEMIBOLD as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                ANTIALIASED_QUALITY as u32, // no coloured edges
+                0,
+                wide("Segoe UI").as_ptr(),
+            );
+            let old_font = SelectObject(dc, font);
+            let text: Vec<u16> = text.encode_utf16().collect();
+            let mut size: SIZE = std::mem::zeroed();
+            GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32, &mut size);
+            let (width, height) = (size.cx.max(1) as usize, size.cy.max(1) as usize);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            let mut cover = vec![0; width * height];
+            if !bitmap.is_null() {
+                let old = SelectObject(dc, bitmap);
+                SetTextColor(dc, 0x00FF_FFFF);
+                SetBkMode(dc, TRANSPARENT as i32);
+                TextOutW(dc, 0, 0, text.as_ptr(), text.len() as i32);
+                GdiFlush();
+                let pixels = std::slice::from_raw_parts(bits as *const [u8; 4], cover.len());
+                cover.iter_mut().zip(pixels).for_each(|(c, p)| *c = p[1]);
+                SelectObject(dc, old);
+                DeleteObject(bitmap);
+            }
+            SelectObject(dc, old_font);
+            DeleteObject(font);
+            DeleteDC(dc);
+            Words { width, height, cover }
+        }
+    }
+
+    /// Centred on (cx, cy).
+    fn draw(&self, c: &mut Canvas, cx: f32, cy: f32, color: paint::Rgb) {
+        let (x0, y0) = ((cx - self.width as f32 / 2.0).max(0.0) as usize, (cy - self.height as f32 / 2.0).max(0.0) as usize);
+        for y in 0..self.height.min(c.height.saturating_sub(y0)) {
+            for x in 0..self.width.min(c.width.saturating_sub(x0)) {
+                let a = self.cover[y * self.width + x] as f32 / 255.0;
+                let p = &mut c.px[(y0 + y) * c.width + x0 + x];
+                for (v, new) in p.iter_mut().zip([color[0], color[1], color[2], 255]) {
+                    *v = new as f32 / 255.0 * a + *v * (1.0 - a);
+                }
+            }
+        }
     }
 }
 
@@ -237,7 +361,14 @@ unsafe fn show(hwnd: HWND, c: &Canvas, at: POINT, opacity: u8) {
 
 #[cfg(test)]
 mod tests {
-    use super::Spring;
+    use super::{Spring, Words};
+
+    #[test]
+    fn words_are_drawn() {
+        let w = unsafe { Words::new("Roman Urdu", 1.0) };
+        assert!(w.width > 50 && w.height > 10);
+        assert!(w.cover.contains(&255));
+    }
 
     #[test]
     fn spring_settles_without_overshoot() {
