@@ -25,6 +25,7 @@ voices are computer generated.
 - **Any hotkey, any microphone.** Key combinations, modifiers alone (Ctrl+Win), or a side button on your mouse.
 - **Six languages, and Roman Urdu.** English, Urdu, Hindi, Marathi, Russian and Ukrainian. Roman Urdu writes what you say
   in Latin letters ("aap kaise hain"): it is recognized with the Hindi model, so spellings won't always be yours.
+- **Switch without opening it.** A second hotkey goes round the languages you pick and shows the one you are on.
 - **Nothing gets lost.** If no text box was open, your words are in the History, which deletes them after the time you
   choose.
 - **One small app.** A single exe with the speech models inside, written in Rust. It waits in the tray.
