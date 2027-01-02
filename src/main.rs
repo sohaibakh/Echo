@@ -19,6 +19,7 @@ mod keys;
 mod overlay;
 mod paint;
 mod resample;
+mod roman;
 mod speech;
 mod status;
 mod tray;
