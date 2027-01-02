@@ -37,8 +37,11 @@ impl Tray {
         Ok(Tray { icon, status })
     }
 
-    pub fn show(&self, s: &Status, hotkey: &str) {
-        let label = s.label(hotkey);
+    pub fn show(&self, s: &Status, hotkey: &str, language: &str) {
+        let mut label = s.label(hotkey);
+        if *s == Status::Ready {
+            label = format!("{language}. {label}");
+        }
         // Failing to update the icon (Explorer restarting, say) is no reason to stop dictation.
         let _ = self.icon.set_icon(Some(image(s)));
         let _ = self.icon.set_tooltip(Some(format!("Echo: {label}").chars().take(120).collect::<String>())); // at most 127

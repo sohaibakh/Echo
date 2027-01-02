@@ -209,7 +209,7 @@ impl App {
     fn handle(&mut self, e: Event) {
         match e {
             Event::Status => {
-                self.tray.show(&status::current(), &self.hotkey);
+                self.show_status();
                 self.send_state();
             }
             Event::Capture(Capture::Keys(k)) => self.send(json!({ "type": "capture", "keys": hotkey::names(&k) })),
@@ -257,6 +257,7 @@ impl App {
             Page::SetLang { lang } => {
                 self.save(|c| c.lang = lang);
                 let _ = self.tasks.send(Task::Load);
+                self.show_status();
                 self.send_state();
             }
             Page::SetKeep { keep } => {
@@ -300,8 +301,12 @@ impl App {
         } else {
             ""
         };
-        self.tray.show(&status::current(), &self.hotkey);
+        self.show_status();
         self.send_state();
+    }
+
+    fn show_status(&self) {
+        self.tray.show(&status::current(), &self.hotkey, &lang::name(&config::get().lang));
     }
 
     fn send_state(&self) {
