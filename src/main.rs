@@ -88,12 +88,15 @@ enum Task {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum Page {
     Ready,
-    StartCapture,
+    /// `switch`: of the second hotkey.
+    StartCapture { switch: bool },
     CancelCapture,
     ListMics,
     SetMic { mic: Option<config::Mic> },
     Monitor { on: bool },
     SetLang { lang: String },
+    SetCycle { cycle: Vec<String> },
+    RemoveSwitchKey,
     SetKeep { keep: Keep },
     CopyText { id: u64 },
     DeleteText { id: u64 },
@@ -159,13 +162,13 @@ fn run() -> Result<(), String> {
             let _ = on_press.send(Job::Press(press));
         },
         |c| emit(Event::Capture(c)),
-        || {},
+        || emit(Event::SwitchLanguage),
     );
     let recordings = tasks.clone();
     thread::spawn(move || recorder(job_rx, recordings));
     thread::spawn(move || transcriber(task_rx, packs));
 
-    let mut app = App { tray: tray::Tray::new()?, window: None, jobs, tasks, langs, hotkey: String::new(), note: "" };
+    let mut app = App { tray: tray::Tray::new()?, window: None, jobs, tasks, langs, hotkey: String::new(), note: "", switch_note: "", capturing_switch: false };
     app.hotkey_changed();
     emit(Event::Show);
 
@@ -203,6 +206,10 @@ struct App {
     hotkey: String,
     /// What to know about this hotkey.
     note: &'static str,
+    /// The same for the second one.
+    switch_note: &'static str,
+    /// The keys being chosen are for the second hotkey.
+    capturing_switch: bool,
 }
 
 impl App {
@@ -215,10 +222,10 @@ impl App {
             Event::Capture(Capture::Keys(k)) => self.send(json!({ "type": "capture", "keys": hotkey::names(&k) })),
             Event::Capture(Capture::Cancelled) => self.send(json!({ "type": "capture", "keys": null })),
             Event::Capture(Capture::Done(k)) => {
-                self.save(|c| c.hotkey = k);
-                self.hotkey_changed();
+                self.choose(k);
                 self.send(json!({ "type": "capture", "keys": null }));
             }
+            Event::SwitchLanguage => self.switch_language(),
             Event::History => self.send_history(),
             Event::Mics(mics) => self.send(json!({ "type": "mics", "mics": mics })),
             Event::Monitor(m) => self.send(match m {
@@ -240,7 +247,10 @@ impl App {
                 self.send_state();
                 self.send_history();
             }
-            Page::StartCapture => hotkey::start_capture(),
+            Page::StartCapture { switch } => {
+                self.capturing_switch = switch;
+                hotkey::start_capture();
+            }
             Page::CancelCapture => hotkey::cancel_capture(),
             Page::ListMics => {
                 // not here: a slow audio driver would freeze the window
@@ -254,11 +264,14 @@ impl App {
             Page::Monitor { on } => {
                 let _ = self.jobs.send(Job::Monitor(on));
             }
-            Page::SetLang { lang } => {
-                self.save(|c| c.lang = lang);
-                let _ = self.tasks.send(Task::Load);
-                self.show_status();
+            Page::SetLang { lang } => self.set_lang(lang),
+            Page::SetCycle { cycle } => {
+                self.save(|c| c.cycle = cycle);
                 self.send_state();
+            }
+            Page::RemoveSwitchKey => {
+                self.save(|c| c.switch_key.clear());
+                self.hotkey_changed();
             }
             Page::SetKeep { keep } => {
                 report(config::update(|c| c.keep = keep).and_then(|()| history::delete_expired()));
@@ -290,17 +303,61 @@ impl App {
         }
     }
 
-    fn hotkey_changed(&mut self) {
-        let keys = config::get().hotkey;
-        hotkey::set(&keys, &config::get().switch_key);
-        self.hotkey = hotkey::names(&keys).join("+");
-        self.note = if hotkey::used_elsewhere(&keys) {
-            "Another app uses this too. While Echo is running, Echo gets it."
-        } else if hotkey::types_text(&keys) {
-            "This key won't type anything while Echo is running."
+    fn set_lang(&mut self, lang: String) {
+        self.save(|c| c.lang = lang);
+        let _ = self.tasks.send(Task::Load);
+        self.show_status();
+        self.send_state();
+    }
+
+    fn switch_language(&mut self) {
+        let c = config::get();
+        match lang::next(&self.langs, &c.cycle, &c.lang) {
+            Some(next) => {
+                let next = next.to_string();
+                overlay::announce(lang::name(&next));
+                self.set_lang(next);
+            }
+            None => overlay::announce("Choose 2 languages in Echo".into()),
+        }
+    }
+
+    /// `keys`: just pressed, for the hotkey being chosen.
+    fn choose(&mut self, keys: Vec<u16>) {
+        let c = config::get();
+        let other = if self.capturing_switch { &c.hotkey } else { &c.switch_key };
+        if hotkey::overlap(&keys, other) {
+            let note = "Those keys clash with the other hotkey. Try different ones.";
+            if self.capturing_switch {
+                self.switch_note = note;
+            } else {
+                self.note = note;
+            }
+            self.send_state();
+            return;
+        }
+        if self.capturing_switch {
+            self.save(|c| c.switch_key = keys);
         } else {
-            ""
+            self.save(|c| c.hotkey = keys);
+        }
+        self.hotkey_changed();
+    }
+
+    fn hotkey_changed(&mut self) {
+        let c = config::get();
+        hotkey::set(&c.hotkey, &c.switch_key);
+        self.hotkey = hotkey::names(&c.hotkey).join("+");
+        let note = |keys: &[u16]| {
+            if hotkey::used_elsewhere(keys) {
+                "Another app uses this too. While Echo is running, Echo gets it."
+            } else if hotkey::types_text(keys) {
+                "This key won't type anything while Echo is running."
+            } else {
+                ""
+            }
         };
+        (self.note, self.switch_note) = (note(&c.hotkey), note(&c.switch_key));
         self.show_status();
         self.send_state();
     }
@@ -317,6 +374,9 @@ impl App {
             "onboarded": c.onboarded,
             "hotkey": hotkey::names(&c.hotkey),
             "note": self.note,
+            "switchKey": hotkey::names(&c.switch_key),
+            "switchNote": self.switch_note,
+            "cycle": c.cycle,
             "mic": c.mic,
             "lang": c.lang,
             "langs": self.langs,

@@ -18,6 +18,7 @@ for (const wave of $$(".wave")) for (let i = 0; i < 9; i++) wave.append(el("i"))
 let state = null;
 let step = 0;
 let capturing = null; // the keys pressed so far while choosing a hotkey
+let capturingSwitch = false; // it is the second one, which changes the language
 let mics = [];
 let page = "home";
 let entries = []; // saved dictations, newest first
@@ -76,12 +77,20 @@ function render() {
 
   for (const box of $$(".hotkey")) {
     const keys = $(".keys", box);
-    box.classList.toggle("listening", !!capturing);
-    if (capturing && !capturing.length) {
+    const switcher = box.classList.contains("switcher");
+    const now = capturingSwitch === switcher ? capturing : null; // only one of the two listens
+    const set = switcher ? state.switchKey : state.hotkey;
+    box.classList.toggle("listening", !!now);
+    if (now && !now.length) {
       if (!$(".prompt", keys)) keys.replaceChildren(el("span", { className: "prompt", textContent: "Press the keys you want, then let go" }));
-    } else showKeys(keys, capturing ?? state.hotkey);
-    setText($(".note", box), capturing ? "Press Esc to keep the old one." : state.note);
-    setText($(".change", box), capturing ? "Cancel" : "Change hotkey");
+    } else showKeys(keys, now ?? set);
+    const note = switcher ? state.switchNote : state.note;
+    setText($(".note", box), now ? "Press Esc to keep the old one." : note);
+    setText($(".change", box), now ? "Cancel" : set.length ? "Change hotkey" : "Set a hotkey");
+    if (switcher) {
+      keys.hidden = !now && !set.length;
+      $(".remove", box).hidden = !!now || !set.length;
+    }
   }
   for (const keys of $$(".live-keys")) {
     showKeys(keys, state.hotkey);
@@ -91,6 +100,7 @@ function render() {
 
   $$(".mics").forEach(renderMics);
   renderLangs();
+  renderCycle();
   $$(".keep").forEach(renderKeep);
   renderEntries();
   $$(".bar").forEach(bar => highlight(bar, $("[aria-current]", bar)));
@@ -98,15 +108,32 @@ function render() {
   checkDemo();
 }
 
+const names = new Intl.DisplayNames(["en"], { type: "language" });
+const languageName = code => code === "ur-Latn" ? "Roman Urdu" : names.of(code.replace("_", "-"));
+
+function langButtons(place, onclick) {
+  if (place.dataset.shows === state.langs.join()) return;
+  place.dataset.shows = state.langs.join();
+  place.replaceChildren(...state.langs.map(code => el("button", {
+    type: "button", value: code, textContent: languageName(code), onclick: () => onclick(code),
+  })));
+}
+
+/** The languages the second hotkey goes round: any number of them. */
+function renderCycle() {
+  const place = $(".cycle");
+  langButtons(place, code => send("set_cycle", {
+    cycle: state.langs.filter(l => state.cycle.includes(l) !== (l === code)),
+  }));
+  for (const b of $$("button", place)) b.setAttribute("aria-pressed", state.cycle.includes(b.value));
+  const chosen = state.langs.filter(l => state.cycle.includes(l)).length;
+  setText($(".cycle-note"), chosen < 2 ? "Pick two or more languages to switch between."
+    : "Each press moves to the next one and shows its name.");
+}
+
 function renderLangs() {
   const place = $(".langs");
-  if (place.dataset.shows !== state.langs.join()) {
-    place.dataset.shows = state.langs.join();
-    const names = new Intl.DisplayNames(["en"], { type: "language" });
-    place.replaceChildren(...state.langs.map(code => el("button", {
-      type: "button", value: code, textContent: code === "ur-Latn" ? "Roman Urdu" : names.of(code.replace("_", "-")), onclick: () => send("set_lang", { lang: code }),
-    })));
-  }
+  langButtons(place, code => send("set_lang", { lang: code }));
   for (const b of $$("button", place)) b.setAttribute("aria-pressed", b.value === state.lang);
   highlight(place, $("[aria-pressed=true]", place));
 }
@@ -343,10 +370,11 @@ window.receive = message => {
   render();
 };
 
-function setCapturing(on) {
-  if (on === !!capturing) return;
+function setCapturing(on, switcher = false) {
+  if (on === !!capturing && (!on || switcher === capturingSwitch)) return;
   capturing = on ? [] : null;
-  send(on ? "start_capture" : "cancel_capture");
+  if (on) capturingSwitch = switcher;
+  send(on ? "start_capture" : "cancel_capture", on ? { switch: switcher } : {});
   render();
 }
 
@@ -361,7 +389,11 @@ function go(to) {
 $$(".next").forEach(b => b.onclick = () => go(step + 1));
 $$(".back").forEach(b => b.onclick = () => go(step - 1));
 $$(".steps button").forEach((b, i) => b.onclick = () => go(i));
-$$(".change").forEach(b => b.onclick = () => setCapturing(!capturing));
+$$(".change").forEach(b => b.onclick = () => {
+  const switcher = b.closest(".hotkey").classList.contains("switcher");
+  setCapturing(!(capturing && capturingSwitch === switcher), switcher);
+});
+$(".remove").onclick = () => send("remove_switch_key");
 $$(".tabs button").forEach(b => b.onclick = () => {
   setCapturing(false);
   page = b.value;

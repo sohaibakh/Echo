@@ -14,6 +14,8 @@ pub enum Event {
     /// Bring up the window: a tray click, or the app was started again.
     Show,
     Quit,
+    /// The second hotkey was pressed.
+    SwitchLanguage,
     /// A message from the page, as JSON.
     Page(String),
     /// Progress of choosing a new hotkey.
