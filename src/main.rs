@@ -159,6 +159,7 @@ fn run() -> Result<(), String> {
             let _ = on_press.send(Job::Press(press));
         },
         |c| emit(Event::Capture(c)),
+        || {},
     );
     let recordings = tasks.clone();
     thread::spawn(move || recorder(job_rx, recordings));
@@ -290,7 +291,7 @@ impl App {
 
     fn hotkey_changed(&mut self) {
         let keys = config::get().hotkey;
-        hotkey::set(&keys);
+        hotkey::set(&keys, &config::get().switch_key);
         self.hotkey = hotkey::names(&keys).join("+");
         self.note = if hotkey::used_elsewhere(&keys) {
             "Another app uses this too. While Echo is running, Echo gets it."

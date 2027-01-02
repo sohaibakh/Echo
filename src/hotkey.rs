@@ -34,12 +34,18 @@ enum Action {
     Cancel,
     /// Esc during a hands-free recording.
     Discard,
+    /// The second hotkey: on to the next language.
+    Switch,
     Capture(Capture),
 }
 
 /// Follows the keys. Separate from the hooks, so it can be tested.
 struct Engine {
     hotkey: Vec<u16>,
+    /// The second hotkey; empty: none.
+    switch: Vec<u16>,
+    /// A `switch` of modifiers alone is down, and no other key came: it acts when released.
+    armed: bool,
     held: Vec<u16>,
     /// Held keys whose press was kept from other apps, so their repeats and release must be too.
     swallowed: Vec<u16>,
@@ -51,16 +57,21 @@ struct Engine {
 
 impl Engine {
     const fn new() -> Engine {
-        Engine { hotkey: vec![], held: vec![], swallowed: vec![], active: false, hands_free: false, capture: None }
+        Engine { hotkey: vec![], switch: vec![], armed: false, held: vec![], swallowed: vec![], active: false, hands_free: false, capture: None }
     }
 
     fn in_hotkey(&self, vk: u16) -> bool {
-        self.hotkey.iter().any(|&h| h == vk || h == either_side(vk))
+        has(&self.hotkey, vk)
     }
 
     /// The whole hotkey is down.
     fn complete(&self) -> bool {
-        !self.hotkey.is_empty() && self.hotkey.iter().all(|&h| self.held.iter().any(|&k| h == k || h == either_side(k)))
+        all_held(&self.hotkey, &self.held)
+    }
+
+    /// `vk` completed the second hotkey, with nothing else held.
+    fn completes_switch(&self, vk: u16) -> bool {
+        has(&self.switch, vk) && all_held(&self.switch, &self.held) && self.held.iter().all(|&k| has(&self.switch, k))
     }
 
     /// Returns whether to keep the key from other apps, and what happened.
@@ -75,6 +86,7 @@ impl Engine {
             return (main_key || self.swallowed.contains(&vk), None);
         }
         self.held.push(vk);
+        self.armed = false;
 
         if let Some(keys) = &mut self.capture {
             self.swallowed.push(vk);
@@ -97,6 +109,18 @@ impl Engine {
             }
             return (false, None);
         }
+        if self.completes_switch(vk) {
+            if self.switch.iter().all(|&k| is_modifier(k)) {
+                // it may be the start of another shortcut, like Ctrl+Shift+T
+                self.armed = true;
+                return (false, None);
+            }
+            let swallow = !is_modifier(vk);
+            if swallow {
+                self.swallowed.push(vk);
+            }
+            return (swallow, Some(Action::Switch));
+        }
         // Exactly these keys: F9 must not react to Shift+F9.
         if self.in_hotkey(vk) && self.complete() && self.held.iter().all(|&k| self.in_hotkey(k)) {
             self.active = true;
@@ -118,12 +142,30 @@ impl Engine {
             let keys = tidy(&self.capture.take().unwrap());
             return (true, Some(Action::Capture(Capture::Done(keys))));
         }
+        if self.armed && has(&self.switch, vk) {
+            self.armed = false;
+            return (swallow, Some(Action::Switch));
+        }
         if self.active && !self.complete() {
             self.active = false;
             return (swallow, Some(Action::Stop));
         }
         (swallow, None)
     }
+}
+
+fn has(keys: &[u16], vk: u16) -> bool {
+    keys.iter().any(|&h| h == vk || h == either_side(vk))
+}
+
+fn all_held(keys: &[u16], held: &[u16]) -> bool {
+    !keys.is_empty() && keys.iter().all(|&h| held.iter().any(|&k| h == k || h == either_side(k)))
+}
+
+/// One combination is part of the other, so that pressing one would set off both.
+pub fn overlap(a: &[u16], b: &[u16]) -> bool {
+    let within = |a: &[u16], b: &[u16]| a.iter().all(|&k| b.iter().any(|&o| either_side(o) == either_side(k)));
+    !a.is_empty() && !b.is_empty() && (within(a, b) || within(b, a))
 }
 
 /// Modifiers first, in the usual order, no key twice. In a combination, left and right count as the same key; on its
@@ -171,6 +213,7 @@ static CANCELLED: AtomicU64 = AtomicU64::new(0);
 struct Handlers {
     press: Box<dyn Fn(u64) + Send + Sync>,
     capture: Box<dyn Fn(Capture) + Send + Sync>,
+    switch: Box<dyn Fn() + Send + Sync>,
 }
 static HANDLERS: OnceLock<Handlers> = OnceLock::new();
 
@@ -206,8 +249,14 @@ pub fn any_held() -> bool {
     PRESS.load(Ordering::SeqCst) != 0
 }
 
-pub fn set(keys: &[u16]) {
-    ENGINE.lock().unwrap().hotkey = keys.to_vec();
+/// `switch`: the second hotkey, empty for none.
+pub fn set(keys: &[u16], switch: &[u16]) {
+    {
+        let mut e = ENGINE.lock().unwrap();
+        e.hotkey = keys.to_vec();
+        e.switch = switch.to_vec();
+        e.armed = false;
+    }
     hooks_changed();
 }
 
@@ -228,8 +277,12 @@ fn hooks_changed() {
 }
 
 /// Starts the hook thread. It does nothing else: Windows makes every key press wait for it.
-pub fn start(press: impl Fn(u64) + Send + Sync + 'static, capture: impl Fn(Capture) + Send + Sync + 'static) {
-    let _ = HANDLERS.set(Handlers { press: Box::new(press), capture: Box::new(capture) });
+pub fn start(
+    press: impl Fn(u64) + Send + Sync + 'static,
+    capture: impl Fn(Capture) + Send + Sync + 'static,
+    switch: impl Fn() + Send + Sync + 'static,
+) {
+    let _ = HANDLERS.set(Handlers { press: Box::new(press), capture: Box::new(capture), switch: Box::new(switch) });
     std::thread::spawn(|| unsafe {
         let module = GetModuleHandleW(std::ptr::null());
         let mut msg: MSG = std::mem::zeroed();
@@ -244,7 +297,7 @@ pub fn start(press: impl Fn(u64) + Send + Sync + 'static, capture: impl Fn(Captu
         loop {
             let wanted = {
                 let e = ENGINE.lock().unwrap();
-                e.capture.is_some() || e.hotkey.iter().any(|&k| is_mouse(k))
+                e.capture.is_some() || e.hotkey.iter().chain(&e.switch).any(|&k| is_mouse(k))
             };
             if wanted && mouse.is_null() {
                 mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0);
@@ -329,6 +382,7 @@ fn act(a: Action) {
             PRESS.store(0, Ordering::SeqCst);
         }
         Action::Discard => DISCARDED.store(true, Ordering::SeqCst),
+        Action::Switch => (handlers.switch)(),
         Action::Capture(c) => {
             if !matches!(c, Capture::Keys(_)) {
                 hooks_changed();
@@ -490,6 +544,37 @@ mod tests {
         assert_eq!(e.key(VK_ESCAPE, true), (true, Some(Action::Discard)));
         assert_eq!(e.key(VK_ESCAPE, false), (true, None));
         assert_eq!(e.key(VK_F9, true), (true, Some(Action::Start)));
+    }
+
+    #[test]
+    fn switch_key() {
+        let mut e = engine(&[VK_F9]);
+        e.switch = vec![VK_CONTROL, D];
+        e.key(VK_LCONTROL, true);
+        assert_eq!(e.key(D, true), (true, Some(Action::Switch)));
+        assert_eq!(e.key(D, true), (true, None)); // a repeat switches once
+        assert_eq!(e.key(D, false), (true, None));
+
+        // modifiers alone: on release, and only if they weren't the start of another shortcut
+        let mut e = engine(&[VK_F9]);
+        e.switch = vec![VK_CONTROL, VK_SHIFT];
+        e.key(VK_LCONTROL, true);
+        assert_eq!(e.key(VK_LSHIFT, true), (false, None));
+        assert_eq!(e.key(VK_LSHIFT, false), (false, Some(Action::Switch)));
+        assert_eq!(e.key(VK_LCONTROL, false), (false, None));
+        e.key(VK_LCONTROL, true);
+        e.key(VK_LSHIFT, true);
+        e.key(D, true);
+        e.key(D, false);
+        assert_eq!(e.key(VK_LSHIFT, false), (false, None));
+    }
+
+    #[test]
+    fn overlapping() {
+        assert!(overlap(&[VK_CONTROL, VK_MENU], &[VK_CONTROL, VK_MENU, D]));
+        assert!(overlap(&[VK_RCONTROL], &[VK_CONTROL, D]));
+        assert!(!overlap(&[VK_CONTROL, VK_LWIN], &[VK_CONTROL, VK_MENU]));
+        assert!(!overlap(&[VK_F9], &[]));
     }
 
     #[test]
