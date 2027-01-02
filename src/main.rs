@@ -16,6 +16,7 @@ mod events;
 mod history;
 mod hotkey;
 mod keys;
+mod lang;
 mod overlay;
 mod paint;
 mod resample;
