@@ -19,6 +19,10 @@ pub struct Mic {
 pub struct Config {
     /// Virtual-key codes of the keys to hold.
     pub hotkey: Vec<u16>,
+    /// The second hotkey, which goes on to the next language. Empty: none.
+    pub switch_key: Vec<u16>,
+    /// The languages it goes round.
+    pub cycle: Vec<String>,
     /// None: whatever Windows uses by default at the time.
     pub mic: Option<Mic>,
     pub lang: String,
@@ -32,6 +36,8 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             hotkey: vec![VK_CONTROL, VK_MENU, VK_SPACE],
+            switch_key: vec![],
+            cycle: vec![],
             mic: None,
             lang: "en".into(),
             keep: Keep::default(),
