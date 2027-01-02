@@ -99,6 +99,7 @@ enum Page {
     SetCycle { cycle: Vec<String> },
     RemoveSwitchKey,
     SetKeep { keep: Keep },
+    SetAutostart { on: bool },
     CopyText { id: u64 },
     DeleteText { id: u64 },
     ClearHistory,
@@ -115,22 +116,26 @@ fn show_error(e: &str) {
 }
 
 fn main() {
-    if !only_instance() {
+    // started by Windows, not by the user
+    let quiet = std::env::args().any(|a| a == autostart::TRAY);
+    if !only_instance(quiet) {
         return; // the running one shows its window
     }
-    if let Err(e) = run() {
+    if let Err(e) = run(quiet) {
         show_error(&e);
         std::process::exit(1);
     }
 }
 
-/// False if Echo is running already; that one is then asked to show its window.
-fn only_instance() -> bool {
+/// False if Echo is running already; that one is then asked to show its window, unless this start is `quiet`.
+fn only_instance(quiet: bool) -> bool {
     unsafe {
         let event: HANDLE = CreateEventW(std::ptr::null(), 0, 0, wide("Local\\Echo.Show").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            AllowSetForegroundWindow(ASFW_ANY);
-            SetEvent(event);
+            if !quiet {
+                AllowSetForegroundWindow(ASFW_ANY);
+                SetEvent(event);
+            }
             return false;
         }
         let event = event as usize;
@@ -143,7 +148,7 @@ fn only_instance() -> bool {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run(quiet: bool) -> Result<(), String> {
     let packs = speech::packs();
     let langs = lang::choices(packs.iter().flat_map(|p| p.langs.clone()));
     if !langs.contains(&config::get().lang) {
@@ -171,7 +176,11 @@ fn run() -> Result<(), String> {
 
     let mut app = App { tray: tray::Tray::new()?, window: None, jobs, tasks, langs, hotkey: String::new(), note: "", switch_note: "", capturing_switch: false };
     app.hotkey_changed();
-    emit(Event::Show);
+    // the setup can't be done from the tray
+    if !quiet || !config::get().onboarded {
+        emit(Event::Show);
+    }
+    report(autostart::refresh());
 
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
@@ -284,6 +293,10 @@ impl App {
             })),
             Page::DeleteText { id } => report(history::delete(id)),
             Page::ClearHistory => report(history::clear()),
+            Page::SetAutostart { on } => {
+                report(autostart::set(on));
+                self.send_state();
+            }
             Page::FinishSetup => {
                 self.save(|c| c.onboarded = true);
                 self.send_state();
@@ -382,6 +395,7 @@ impl App {
             "lang": c.lang,
             "langs": self.langs,
             "keep": c.keep,
+            "autostart": autostart::enabled(),
             "keeps": Keep::ALL.map(|k| json!({ "id": k, "seconds": k.limit() })),
             "status": s.id(),
             "statusText": if s == Status::Ready { "Ready".into() } else { s.label(&self.hotkey) },
